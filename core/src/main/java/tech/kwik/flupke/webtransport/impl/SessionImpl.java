@@ -448,15 +448,12 @@ public class SessionImpl implements Session {
         // "To prevent this, WebTransport implementations MUST use the RESET_STREAM_AT frame [RESET-STREAM-AT] when
         //  resetting a WebTransport data stream, with a Reliable Size set to the size of the WebTransport header on
         //  that stream plus any offset provided by the application"
-        // RESET_STREAM_AT can only be used when the peer supports it, and with a Reliable Size of 0 it adds nothing:
-        // https://www.ietf.org/archive/id/draft-ietf-quic-reliable-stream-reset-07.html#section-5
-        // "A RESET_STREAM_AT frame with this value is logically equivalent to a RESET_STREAM frame"
-        if (reliableSize > 0 && http3Connection.canUseReliableStreamReset()) {
-            httpStream.resetStreamAt(errorCode, reliableSize);
-        }
-        else {
-            httpStream.resetStream(errorCode);
-        }
+        // Temporarily not done: in Kwik 0.12.5, a reliable reset that completes on the sender thread while a writer is
+        // blocked or mid-write lets the writer append data after the stream's flow control has stopped; the sender
+        // thread then fails with a NullPointerException and Kwik aborts the connection. Until Kwik ships a fix, the
+        // plain reset is used instead, against the MUST above: a peer that has not yet read the WebTransport header of
+        // the stream cannot associate the reset with its session.
+        httpStream.resetStream(errorCode);
     }
 
     private void abortReceiveSide(HttpStream httpStream, long applicationErrorCode) {

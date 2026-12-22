@@ -1029,60 +1029,49 @@ class SessionImplTest {
         verify(httpStream, never()).abortReading(anyLong());
     }
 
-    @ParameterizedTest
-    @ValueSource(longs = { 4, 64 })
-    void resettingUnidirectionalStreamShouldDeliverStreamHeaderReliablyWhenPeerSupportsReliableStreamReset(long sessionId) throws Exception {
+    @Test
+    void resettingUnidirectionalStreamShouldUseResetStreamEvenWhenPeerSupportsReliableStreamReset() throws Exception {
         // Given
         HttpStream httpStream = mockHttpStream();
         Http3Client client = builder
                 .with(httpStream)
                 .withReliableStreamReset()
                 .buildClient();
-        when(builder.getExtendedConnectStream().getStreamId()).thenReturn(sessionId);
         Session session = createSessionWith(client);
         WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
-        int headerSize = bytesWrittenTo(httpStream);
         unidirectionalStream.getOutputStream().write("anything".getBytes());
 
         // When
         unidirectionalStream.resetStream(1);
 
         // Then
-        // https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-17.html#section-4.4
-        // "To prevent this, WebTransport implementations MUST use the RESET_STREAM_AT frame [RESET-STREAM-AT] when
-        //  resetting a WebTransport data stream, with a Reliable Size set to the size of the WebTransport header on that
-        //  stream plus any offset provided by the application"
-        assertThat(headerSize).isEqualTo(sessionId < 64 ? 3 : 4);
-        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, headerSize);
-        verify(httpStream, never()).resetStream(anyLong());
+        verify(httpStream).resetStream(0x52e4a40fa8dcL);
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
     }
 
-    @ParameterizedTest
-    @ValueSource(longs = { 4, 64 })
-    void resettingBidirectionalStreamShouldDeliverStreamHeaderReliablyWhenPeerSupportsReliableStreamReset(long sessionId) throws Exception {
+    @Test
+    void resettingBidirectionalStreamShouldUseResetStreamEvenWhenPeerSupportsReliableStreamReset() throws Exception {
         // Given
         HttpStream httpStream = mockHttpStream();
         Http3Client client = builder
                 .with(httpStream)
                 .withReliableStreamReset()
                 .buildClient();
-        when(builder.getExtendedConnectStream().getStreamId()).thenReturn(sessionId);
         Session session = createSessionWith(client);
         WebTransportStream bidirectionalStream = session.createBidirectionalStream();
-        int headerSize = bytesWrittenTo(httpStream);
         bidirectionalStream.getOutputStream().write("anything".getBytes());
 
         // When
         bidirectionalStream.resetStream(1);
 
         // Then
-        assertThat(headerSize).isEqualTo(sessionId < 64 ? 3 : 4);
-        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, headerSize);
-        verify(httpStream, never()).resetStream(anyLong());
+        verify(httpStream).resetStream(0x52e4a40fa8dcL);
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
     }
 
-    @Test
-    void applicationReliableSizeShouldBeAddedToStreamHeader() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void resettingStreamWithApplicationReliableSizeShouldUseResetStreamEvenWhenPeerSupportsReliableStreamReset(boolean bidirectional) throws Exception {
         // Given
         HttpStream httpStream = mockHttpStream();
         Http3Client client = builder
@@ -1090,15 +1079,15 @@ class SessionImplTest {
                 .withReliableStreamReset()
                 .buildClient();
         Session session = createSessionWith(client);
-        WebTransportStream unidirectionalStream = session.createUnidirectionalStream();
-        int headerSize = bytesWrittenTo(httpStream);
-        unidirectionalStream.getOutputStream().write("0123456789".getBytes());
+        WebTransportStream stream = bidirectional ? session.createBidirectionalStream() : session.createUnidirectionalStream();
+        stream.getOutputStream().write("0123456789".getBytes());
 
         // When
-        unidirectionalStream.resetStream(1, 6);
+        stream.resetStream(1, 6);
 
         // Then
-        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, headerSize + 6);
+        verify(httpStream).resetStream(0x52e4a40fa8dcL);
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
     }
 
     @Test
@@ -1160,7 +1149,7 @@ class SessionImplTest {
     }
 
     @Test
-    void resettingPeerInitiatedBidirectionalStreamShouldDeliverApplicationReliableSizeReliably() throws Exception {
+    void resettingPeerInitiatedBidirectionalStreamWithApplicationReliableSizeShouldUseResetStream() throws Exception {
         // Given
         Http3Client client = builder
                 .withReliableStreamReset()
@@ -1174,7 +1163,8 @@ class SessionImplTest {
         peerInitiatedStream.get().resetStream(1, 6);
 
         // Then
-        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, 6);
+        verify(httpStream).resetStream(0x52e4a40fa8dcL);
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
     }
 
     @Test
@@ -1288,17 +1278,18 @@ class SessionImplTest {
         verify(httpStream, never()).resetStream(anyLong());
         verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
 
-        // And the largest size that does not overflow is left to the stream to check
+        // And the largest size that does not overflow is accepted
         unidirectionalStream.resetStream(1, Long.MAX_VALUE - headerSize);
-        verify(httpStream).resetStreamAt(0x52e4a40fa8dcL, Long.MAX_VALUE);
+        verify(httpStream).resetStream(0x52e4a40fa8dcL);
+        verify(httpStream, never()).resetStreamAt(anyLong(), anyLong());
     }
 
     @Test
     void whenResettingStreamIsRefusedItIsStillRetainedBySession() throws Exception {
         // Given
         HttpStream httpStream = mockHttpStream();
-        doThrow(new IllegalArgumentException("reliable size cannot exceed the number of bytes written to the stream"))
-                .when(httpStream).resetStreamAt(anyLong(), anyLong());
+        doThrow(new IllegalStateException("stream cannot be reset"))
+                .when(httpStream).resetStream(0x52e4a40fa8dcL);
         Http3Client client = builder
                 .with(httpStream)
                 .withReliableStreamReset()
@@ -1308,9 +1299,9 @@ class SessionImplTest {
         unidirectionalStream.getOutputStream().write("anything".getBytes());
 
         // When
-        assertThatThrownBy(() -> unidirectionalStream.resetStream(1, 1000))
+        assertThatThrownBy(() -> unidirectionalStream.resetStream(1, 6))
                 // Then
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(IllegalStateException.class);
         assertThat(sendingStreamsOf(session).contains(httpStream)).isTrue();
 
         // And it is still reset when the session is closed
